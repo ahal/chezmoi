@@ -1,4 +1,5 @@
 # Repo infrastructure
+AGENTS.md
 README.md
 
 {{ if not (has "anthropic" .llm_providers) }}
