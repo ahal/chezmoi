@@ -5,6 +5,10 @@ mode = "file"
   command = "jj"
   args = ["pull", "main"]
 
+[merge]
+  command = "meld"
+  args = ["{{ "{{ .Destination }}" }}", "{{ "{{ .Source }}" }}", "{{ "{{ .Target }}" }}"]
+
 [data]
   enable_mozilla = {{ promptBoolOnce . "enable_mozilla" "Enable Mozilla configuration" }}
   enable_watchman = {{ promptBoolOnce . "enable_watchman" "Enable Watchman" }}
