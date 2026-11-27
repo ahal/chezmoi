@@ -2,24 +2,19 @@
 {{ if not .enable_watchman }}exit 0{{ end }}
 set -euo pipefail
 
-VERSION="v2026.04.20.00"
-WORKDIR="$HOME/tmp/watchman"
-mkdir -p "$WORKDIR"
-cd "$WORKDIR"
+# shellcheck source=/dev/null
+source "$HOME/.cargo/env"
 
-if [ ! -f "watchman-${VERSION}-linux.zip" ]; then
-  wget "https://github.com/facebook/watchman/releases/download/${VERSION}/watchman-${VERSION}-linux.zip"
+# Rust reimplementation of watchman; installs `watchman` and friends into
+# ~/.cargo/bin. It requires the beta toolchain, which `cargo install --git`
+# won't pick up from the repo's rust-toolchain.toml, so pin it explicitly.
+rustup toolchain install beta --profile minimal
+cargo +beta install --locked --git https://github.com/ahochheiden/watchman-rs watchman-rs
+
+# Make cargo-update (and therefore topgrade) also upgrade it with beta.
+if cargo install-update -V &> /dev/null; then
+  cargo install-update-config --toolchain beta watchman-rs
 fi
-
-if [ ! -d "watchman-${VERSION}-linux" ]; then
-  unzip "watchman-${VERSION}-linux.zip"
-fi
-
-sudo mkdir -p /usr/local/{bin,lib} /usr/local/var/run/watchman
-sudo cp "watchman-${VERSION}-linux/bin/"* /usr/local/bin
-sudo cp "watchman-${VERSION}-linux/lib/"* /usr/local/lib
-sudo chmod 755 /usr/local/bin/watchman
-sudo chmod 2777 /usr/local/var/run/watchman
 
 if ! grep -q "max_user_watches" /etc/sysctl.conf; then
   echo fs.inotify.max_user_watches=524288 | sudo tee -a /etc/sysctl.conf
