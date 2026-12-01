@@ -15,7 +15,21 @@ read -r -d '' managed <<'JSON'
       "Bash(jj log *)",
       "Bash(jj show *)",
       "Bash(jj diff *)",
-      "Bash(jj status)"
+      "Bash(jj status)",
+      "Bash(jj file show *)",
+      "Bash(jj file list *)",
+      "Bash(jj file annotate *)",
+      "Bash(git show *)",
+      "Bash(git log *)",
+      "Bash(git diff *)",
+      "Bash(git grep *)",
+      "Read(~/dev/**)"
+      {{- if .enable_mozilla }},
+      "WebFetch(domain:searchfox.org)",
+      "WebFetch(domain:bugzilla.mozilla.org)",
+      "WebFetch(domain:hg.mozilla.org)",
+      "WebFetch(domain:firefox-source-docs.mozilla.org)"
+      {{- end }}
     ],
     "deny": [
       "Bash(sops *)"
