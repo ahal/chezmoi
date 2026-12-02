@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Popups inherit the tmux server environment, which may lack ~/.cargo/bin (jj).
+PATH="$HOME/.cargo/bin:$PATH"
+# Everything uses absolute paths; don't depend on a cwd we might delete.
+cd "$HOME"
+
+root=$(realpath -m -- "${JJ_WS_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/jj-ws}")
+dev_dir=${JJ_WS_DEV_DIR:-$HOME/dev}
+
+error() {
+    echo "jj-ws: $*" >&2
+    exit 1
+}
+
+validate_component() {
+    [[ $1 =~ ^[[:alnum:]_][[:alnum:]_.-]*$ ]] || error "invalid repo or workspace name: $1"
+    [[ $1 != . && $1 != .. ]] || error "invalid repo or workspace name: $1"
+}
+
+set_repo() {
+    repo=$1
+    validate_component "$repo"
+    repo_dir="$dev_dir/$repo"
+    [[ -d $repo_dir/.jj ]] || error "not a jj repo: $repo_dir"
+}
+
+set_workspace() {
+    local entry=$1
+    [[ $entry == */* ]] || error "expected repo/name: $entry"
+    set_repo "${entry%%/*}"
+    name=${entry#*/}
+    validate_component "$name"
+    path="$root/$repo/$name"
+    # Reject symlinked parents and workspace dirs before any mutation or deletion.
+    [[ $(realpath -m -- "$path") == "$path" ]] || error "workspace path escapes its expected location: $path"
+}
+
+workspace_records() {
+    jj -R "$repo_dir" workspace list -T 'name ++ "\t" ++ root ++ "\n"'
+}
+
+random_name() {
+    local candidate records attempt
+    local adjectives=(able agile amber ample bold brave breezy bright brisk calm
+        clear clever cool cozy crisp dapper deft eager fair fast fine fresh gentle
+        glad golden grand happy hardy jolly keen kind lively lucky mellow merry
+        mild nimble noble patient quiet rapid ready sharp shy sleek small steady
+        sunny swift warm wise)
+    local animals=(badger bat bear beaver bee bison boar cat clam cobra cod crane
+        crow deer dove duck eagle elk falcon ferret finch fox frog gecko goat goose
+        hare hawk heron horse ibis jay koala lark lemur lion lynx mink mole moose
+        moth mouse newt otter owl panda pike puma quail raven robin seal shark
+        shrew slug snail sparrow stag stoat stork swan tern tiger toad trout vole
+        whale wolf wren yak zebra)
+    records=$(workspace_records)
+    for ((attempt = 0; attempt < 10000; attempt++)); do
+        candidate="${adjectives[RANDOM % ${#adjectives[@]}]}-${animals[RANDOM % ${#animals[@]}]}"
+        if [[ ! -e $root/$repo/$candidate && ! -L $root/$repo/$candidate ]] &&
+            ! cut -f1 <<< "$records" | grep -Fxq -- "$candidate"; then
+            echo "$candidate"
+            return
+        fi
+    done
+    error "could not find an unused name for $repo"
+}
+
+remove_workspace() {
+    local entry=$1 force=${2:-false} recorded safe session current
+    set_workspace "$entry"
+    recorded=$(workspace_records | awk -F '\t' -v name="$name" '$1 == name {print $2}') || return 1
+    [[ $recorded == "$path" ]] || error "workspace is not registered at $path"
+    if [[ -d $path ]]; then
+        # Snapshot this workspace, not just the main repo, to catch uncommitted edits.
+        safe=$(jj -R "$path" log -r @ --no-graph -T 'empty && description == ""') || return 1
+    else
+        safe=$(jj -R "$repo_dir" log -r "\"$name\"@" --no-graph -T 'empty && description == ""') || return 1
+    fi
+    if [[ $safe != true && $force != true ]]; then
+        echo "jj-ws: $entry has changes or a description; use -f to remove it" >&2
+        return 2
+    fi
+    # jj 0.47 already abandons empty, undescribed working-copy commits on forget.
+    jj -R "$repo_dir" workspace forget "$name" || return 1
+    rm -rf -- "$path" || return 1
+    session=$(printf '%s' "$repo@$name" | tr '.:' '__')
+    if command -v tmux > /dev/null && tmux has-session -t "=$session" 2> /dev/null; then
+        current=$(tmux display-message -p '#S')
+        if [[ $current == "$session" ]]; then
+            tmux switch-client -l || true
+        fi
+        tmux kill-session -t "=$session"
+    fi
+}
+
+list_workspaces() {
+    [[ -d $root ]] || return 0
+    find "$root" -mindepth 2 -maxdepth 2 -type d -printf '%P\n' | sort
+}
+
+prune_workspaces() {
+    local entry repo_path records workspace recorded status result=0
+    while IFS= read -r entry; do
+        if remove_workspace "$entry"; then
+            :
+        else
+            status=$?
+            [[ $status == 2 ]] || result=1
+        fi
+    done < <(list_workspaces)
+    # Scan main repos only for prune; the interactive picker just scans dirs.
+    for repo_path in "$dev_dir"/*; do
+        [[ -d $repo_path/.jj ]] || continue
+        set_repo "${repo_path##*/}"
+        records=$(workspace_records)
+        while IFS=$'\t' read -r workspace recorded; do
+            [[ -n $recorded && $recorded == "$root/$repo/$workspace" ]] || continue
+            [[ ! -e $recorded && ! -L $recorded ]] || continue
+            # Refuse to discard remembered changes even when the directory is gone.
+            if remove_workspace "$repo/$workspace"; then
+                :
+            else
+                status=$?
+                [[ $status == 2 ]] || result=1
+            fi
+        done <<< "$records"
+    done
+    return "$result"
+}
+
+case ${1:-} in
+    name)
+        [[ $# == 2 ]] || error 'usage: jj-ws name <repo>'
+        set_repo "$2"
+        random_name
+        ;;
+    add)
+        [[ $# == 2 || $# == 3 ]] || error 'usage: jj-ws add <repo> [name]'
+        set_repo "$2"
+        name=${3:-$(random_name)}
+        set_workspace "$repo/$name"
+        [[ ! -e $path && ! -L $path ]] || error "workspace path already exists: $path"
+        if workspace_records | cut -f1 | grep -Fxq -- "$name"; then
+            error "workspace name already taken: $name"
+        fi
+        mkdir -p -- "$root/$repo"
+        jj -R "$repo_dir" workspace add --name "$name" -r 'trunk()' "$path"
+        echo "$path"
+        ;;
+    list)
+        [[ $# == 1 ]] || error 'usage: jj-ws list'
+        list_workspaces
+        ;;
+    rm)
+        shift
+        force=false
+        if [[ ${1:-} == -f ]]; then
+            force=true
+            shift
+        fi
+        [[ $# == 1 ]] || error 'usage: jj-ws rm [-f] <repo>/<name>'
+        remove_workspace "$1" "$force"
+        ;;
+    prune)
+        [[ $# == 1 ]] || error 'usage: jj-ws prune'
+        prune_workspaces
+        ;;
+    *) error 'usage: jj-ws {name <repo>|add <repo> [name]|list|rm [-f] <repo>/<name>|prune}' ;;
+esac

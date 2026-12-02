@@ -2,6 +2,52 @@
 
 PATH="$HOME/.config/fzf/bin:$HOME/.local/bin:$PATH"
 tmux_layout="$HOME/.local/bin/tmux-layout"
+# The popup starts in the current pane's dir, which may be a workspace we delete.
+cd "$HOME" || exit 1
+export JJ_WS_ROOT=${JJ_WS_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/jj-ws}
+export JJ_WS_DEV_DIR=${JJ_WS_DEV_DIR:-$HOME/dev}
+
+open_session() {
+    local session dir
+    session=$(printf '%s' "$1" | tr '.:' '__')
+    dir=$2
+
+    if ! tmux has-session -t "=$session" 2> /dev/null; then
+        tmux new-session -ds "$session" -c "$dir"
+        "$tmux_layout" "$session" "$dir"
+    fi
+
+    if [[ -z $TMUX ]]; then
+        tmux attach-session -t "$session"
+    else
+        tmux switch-client -t "$session"
+    fi
+}
+
+list() {
+    local repo entry workspaces
+    workspaces=$(jj-ws list)
+    while IFS= read -r repo; do
+        echo "$repo"
+        while IFS= read -r entry; do
+            [[ $entry == "$repo/"* ]] && echo "${entry/\//@}"
+        done <<< "$workspaces"
+    done < <(find "$JJ_WS_DEV_DIR/" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+    return 0
+}
+
+delete_workspace() {
+    local selected=$1 status answer
+    jj-ws rm "${selected/@/\/}"
+    status=$?
+    if [[ $status == 2 ]]; then
+        read -r -n1 -p 'force? [y/N] ' answer
+        echo
+        [[ $answer == [yY] ]] && jj-ws rm -f "${selected/@/\/}"
+    elif [[ $status != 0 ]]; then
+        read -r -n1 -p 'press any key to continue '
+    fi
+}
 
 if [[ ${1:-} == "--filter-sessions" ]]; then
     selected=$(tmux list-sessions -F '#S' 2> /dev/null | grep -E -- "${2:-.}" | fzf)
@@ -10,37 +56,64 @@ if [[ ${1:-} == "--filter-sessions" ]]; then
 fi
 
 if [[ $# -eq 1 ]]; then
-    root_dir=~
-    selected=$1
+    open_session "$1" "$HOME/$1"
+    exit
+fi
+
+# Keep errors on screen; display-popup -E closes as soon as we exit.
+fail() {
+    read -r -n1 -p 'press any key to continue '
+    exit 1
+}
+
+# Prompt for a workspace name, showing $1 as a dimmed placeholder whenever the
+# input is empty; Enter on empty input accepts it. Hand-rolled instead of
+# `read -e` so there's no filename completion and only valid name characters
+# are accepted. Sets $name, returns 1 on Esc.
+prompt_name() {
+    local default=$1 input= key rest
+    while :; do
+        if [[ -z $input ]]; then
+            printf '\r\e[Kname: \e[2m%s\e[0m\r\e[6C' "$default"
+        else
+            printf '\r\e[Kname: %s' "$input"
+        fi
+        IFS= read -r -s -n1 key || return 1
+        case $key in
+            '') break ;;
+            $'\e')
+                # A bare Esc cancels; arrow keys etc. send Esc plus more bytes.
+                if IFS= read -r -s -n2 -t 0.05 rest; then continue; fi
+                echo
+                return 1
+                ;;
+            $'\x7f' | $'\b') input=${input%?} ;;
+            $'\x15') input= ;;
+            [[:alnum:]_.-]) input+=$key ;;
+        esac
+    done
+    name=${input:-$default}
+    printf '\r\e[Kname: %s\n' "$name"
+}
+
+export -f list delete_workspace
+selection=$(list | SHELL=/bin/bash fzf --expect=ctrl-n \
+    --bind 'ctrl-x:transform:[[ {} == *@* ]] && echo "execute(delete_workspace {})+reload(list)"')
+[[ -n $selection ]] || exit 0
+key=${selection%%$'\n'*}
+selected=${selection#*$'\n'}
+[[ -n $selected ]] || exit 0
+
+repo=${selected%%@*}
+if [[ $key == ctrl-n ]]; then
+    default=$(jj-ws name "$repo") || fail
+    prompt_name "$default" || exit 0
+    selected_root=$(jj-ws add "$repo" "$name") || fail
+    selected="$repo@$name"
+elif [[ $selected == *@* ]]; then
+    selected_root="$JJ_WS_ROOT/$repo/${selected#*@}"
 else
-    root_dir=~/dev
-    selected=$(find "$root_dir/" -mindepth 1 -maxdepth 1 -type d | xargs -L1 -I{} basename "{}" | sort | fzf)
+    selected_root="$JJ_WS_DEV_DIR/$repo"
 fi
 
-if [[ -z $selected ]]; then
-    exit 0
-fi
-
-tmux_running=$(pgrep tmux)
-selected_root="$root_dir/$selected"
-selected=$(echo "$selected" | tr '.:' '__')
-
-if [[ -z $TMUX ]] && [[ -z $tmux_running ]]; then
-    tmux new-session -ds "$selected" -c "$selected_root"
-    "$tmux_layout" "$selected" "$selected_root"
-    tmux attach-session -t "$selected"
-    #base16_chalk
-    exit 0
-fi
-
-if ! tmux has-session -t="$selected" 2> /dev/null; then
-    tmux new-session -ds "$selected" -c "$selected_root"
-    "$tmux_layout" "$selected" "$selected_root"
-fi
-
-if [[ -z $TMUX ]]; then
-    tmux attach-session -t "$selected"
-else
-    tmux switch-client -t "$selected"
-fi
-#base16_chalk
+open_session "$selected" "$selected_root"
