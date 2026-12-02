@@ -101,7 +101,7 @@ change_id = "blue"
 log = "present(@) | trunk() | ancestors(immutable_heads().. ~ ::untracked_remote_bookmarks(), 2)"
 
 [revset-aliases]
-"feat(x)" = "::x ~ immutable()"
+"feat(x)" = "(((bookmarks() | (empty() ~ merges())) & ::x-) | (merges() & ::x)-)..x ~ immutable()"
 
 [template-aliases]
 "format_short_signature(signature)" = 'signature.email().local()'
