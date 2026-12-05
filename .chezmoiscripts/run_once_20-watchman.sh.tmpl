@@ -9,7 +9,7 @@ source "$HOME/.cargo/env"
 # ~/.cargo/bin. It requires the beta toolchain, which `cargo install --git`
 # won't pick up from the repo's rust-toolchain.toml, so pin it explicitly.
 rustup toolchain install beta --profile minimal
-cargo +beta install --locked --git https://github.com/ahochheiden/watchman-rs watchman-rs
+cargo +beta install --locked --git ssh://git@github.com/ahochheiden/watchman-rs.git watchman-rs
 
 # Make cargo-update (and therefore topgrade) also upgrade it with beta.
 if cargo install-update -V &> /dev/null; then
