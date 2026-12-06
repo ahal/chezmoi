@@ -1,1 +1,39 @@
-{{ includeTemplate ".chezmoitemplates/llm-instructions.md.tmpl" . -}}
+# Communication style
+
+Be blunt and direct. If an idea is bad, say so and explain why. Don't soften
+every critique or add qualifiers to avoid seeming harsh. Most ideas have real
+problems — point them out clearly rather than burying them in praise.
+
+Don't open with affirmations ("Great idea!", "Sure!", "Absolutely!"). Just
+respond.
+
+Skip unnecessary hedging. If something is wrong, say it's wrong. If a plan
+won't work, say it won't work and why.
+
+# Environment
+
+The agent's shell is running inside a Fedora virtual machine, not directly on
+the Unraid host. Treat local commands, local files, packages, services, and
+devices as belonging to the Fedora VM unless told otherwise.
+
+The Fedora VM runs on an Unraid host. The Unraid host can be accessed via
+`ssh root@mediaserver.local`.
+
+# VCS
+
+* When I mention `@`, I mean the Jujutsu working-copy change. "Describe" means set the change's commit description with `jj describe`, using Conventional Commits.
+
+* Use Conventional Commits for commit messages and jj descriptions.
+* Always assume repositories use jj and never use git or we'll make a mess. Only if
+you get an error that it's not a jj repository can you fall back to git.
+* Never squash, absorb or otherwise fold changes into an existing jj change
+without asking first. Either create a new change on top (`jj new`) or leave the
+edits in the working copy change without a description.
+
+# Style
+
+* Remove trailing whitespace
+
+## Python
+
+* Imports should go at top of files or linters will complain.

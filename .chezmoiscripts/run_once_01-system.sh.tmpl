@@ -12,6 +12,9 @@ sudo dnf install -y \
   git \
 {{ if not .enable_mozilla -}}
   mangohud \
+{{ if has "openai" .llm_providers -}}
+  libsecret \
+{{ end -}}
 {{ end -}}
   meld \
   openssl-devel \
@@ -31,6 +34,9 @@ sudo apt-get install -y \
   git \
 {{ if not .enable_mozilla -}}
   mangohud \
+{{ if has "openai" .llm_providers -}}
+  libsecret-tools \
+{{ end -}}
 {{ end -}}
   libssl-dev \
   meld \
