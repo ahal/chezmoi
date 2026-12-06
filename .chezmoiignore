@@ -21,8 +21,6 @@ README.md
 .config/review-queue
 .local/bin/update-taskcluster
 {{ else }}
-.config/mealie-mcp
-.codex/skills/mealie-recipes
 .config/environment.d/mangohud.conf
 {{ if not (hasKey . "bugzilla_api_key") }}
 .config/python-bugzilla/bugzillarc
@@ -33,6 +31,7 @@ README.md
 dev/firefox
 {{ end }}
 
-{{ if not (has "openai" .llm_providers) }}
+{{ if or (not (has "openai" .llm_providers)) (not (get . "mealie_url")) }}
 .config/mealie-mcp
+.codex/skills/mealie-recipes
 {{ end }}

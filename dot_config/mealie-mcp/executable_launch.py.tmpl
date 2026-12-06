@@ -8,7 +8,7 @@ import sys
 
 PACKAGE = "https://github.com/rldiao/mealie-mcp-server/archive/35b629f473268ad02044d12e54962c33808b4e6e.tar.gz"
 UVX = str(Path.home() / ".local/bin/uvx")
-MEALIE_URL = "http://192.168.88.201:9925"
+MEALIE_URL = {{ get . "mealie_url" | toJson }}
 
 # MCP clients may omit desktop session variables from child environments.
 os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")

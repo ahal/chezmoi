@@ -24,7 +24,7 @@ for line in lines:
     if not in_table and m and m.group(1) in MANAGED:
         continue
     out.append(line)
-{{ if not .enable_mozilla -}}
+{{ if get . "mealie_url" -}}
 while out and not out[-1].strip():
     out.pop()
 out.extend([
