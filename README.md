@@ -13,6 +13,7 @@ chezmoi init --apply --source ~/dev/chezmoi https://github.com/ahal/chezmoi
 You will be prompted for a few options:
 
 - **Enable Mozilla configuration** — use Mozilla email, signing key, and related tools
+- **Immich URL** — set the server URL, or leave empty to disable the Immich skill
 - **Mealie URL** — set the server URL, or leave empty to disable Mealie
 - **Enable Watchman** — enable Watchman filesystem monitor integration
 

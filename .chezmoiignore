@@ -35,3 +35,7 @@ dev/firefox
 .config/mealie-mcp
 .codex/skills/mealie-recipes
 {{ end }}
+
+{{ if not (get . "immich_url") }}
+.codex/skills/immich
+{{ end }}

@@ -11,6 +11,7 @@ mode = "file"
 
 [data]
   enable_mozilla = {{ promptBoolOnce . "enable_mozilla" "Enable Mozilla configuration" }}
+  immich_url = {{ promptStringOnce . "immich_url" "Immich URL (leave empty to disable)" "" | quote }}
   mealie_url = {{ promptStringOnce . "mealie_url" "Mealie URL (leave empty to disable)" "" | quote }}
   enable_watchman = {{ promptBoolOnce . "enable_watchman" "Enable Watchman" }}
   llm_providers = {{ promptMultichoiceOnce . "llm_providers" "Which LLM providers do you use" (list "anthropic" "openai") (list "anthropic") | toJson }}

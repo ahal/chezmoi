@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Call the configured Immich API using a Secret Service credential."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+SERVER = {{ get . "immich_url" | toJson }}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("method", choices=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    parser.add_argument("path", help="API-relative path, e.g. /albums?shared=true")
+    parser.add_argument("--data", help="JSON body, or @path to a JSON file")
+    parser.add_argument("--output", type=Path, help="Save response bytes to this file")
+    args = parser.parse_args()
+    if not args.path.startswith("/") or args.path.startswith("//"):
+        parser.error("Use an API-relative path starting with a single slash.")
+    if not SERVER:
+        parser.error("Set immich_url in chezmoi configuration and apply it first.")
+    body = None
+    if args.data is not None:
+        raw = Path(args.data[1:]).read_text() if args.data.startswith("@") else args.data
+        body = json.dumps(json.loads(raw)).encode()
+
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={env['XDG_RUNTIME_DIR']}/bus")
+    try:
+        result = subprocess.run(
+            ["/usr/bin/secret-tool", "lookup", "application", "codex-immich", "server", SERVER],
+            capture_output=True, text=True, timeout=15, check=False, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        sys.exit("Cannot access GNOME Keyring. Unlock the desktop login keyring.")
+    token = result.stdout.strip()
+    if result.returncode or not token or any(c.isspace() for c in token):
+        sys.exit("Immich API token unavailable in GNOME Keyring.")
+
+    base = SERVER.rstrip("/")
+    if not base.endswith("/api"):
+        base += "/api"
+    request = urllib.request.Request(
+        base + args.path, data=body, method=args.method,
+        headers={"x-api-key": token, "Accept": "application/json", **(
+            {"Content-Type": "application/json"} if body is not None else {}
+        )},
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as response:
+            payload = response.read()
+    except urllib.error.HTTPError as error:
+        sys.exit(f"Immich returned HTTP {error.code}. Check endpoint, permissions, and server version.")
+    except (urllib.error.URLError, TimeoutError):
+        sys.exit("Cannot reach Immich or the request timed out. Check server connectivity.")
+    if args.output:
+        args.output.write_bytes(payload)
+        print(f"Saved response to {args.output}")
+    elif payload:
+        sys.stdout.buffer.write(payload + b"\n")
+
+
+if __name__ == "__main__":
+    main()
