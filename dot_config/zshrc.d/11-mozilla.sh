@@ -35,6 +35,8 @@ tc-signin () {
             scopes=(
                 "queue:rerun-task:*"
                 "queue:cancel-task:*"
+                "queue:change-task-priority:*"
+                "queue:change-task-group-priority:*"
             )
             ;;
         hook)
