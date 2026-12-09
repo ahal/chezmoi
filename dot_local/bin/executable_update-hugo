@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+
+api_url="https://api.github.com/repos/gohugoio/hugo/releases/latest"
+latest=$(curl -fsSL "$api_url" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -n1)
+
+if [ -z "$latest" ]; then
+  echo "Unable to determine latest Hugo release" >&2
+  exit 1
+fi
+
+bin="$HOME/.local/bin/hugo"
+current=""
+if [ -x "$bin" ]; then
+  current=$("$bin" version 2> /dev/null | sed -n 's/^hugo v\([0-9.]*\).*/\1/p' | head -n1 || true)
+fi
+if [ "$current" = "$latest" ]; then
+  echo "Hugo is already current: $current"
+  exit 0
+fi
+
+arch=$(uname -m)
+case "$arch" in
+  x86_64) asset_arch="amd64" ;;
+  aarch64 | arm64) asset_arch="arm64" ;;
+  *)
+    echo "Unsupported architecture: $arch" >&2
+    exit 1
+    ;;
+esac
+
+asset="hugo_extended_${latest}_linux-${asset_arch}.tar.gz"
+base_url="https://github.com/gohugoio/hugo/releases/download/v${latest}"
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+curl -fsSL "$base_url/$asset" -o "$tmpdir/$asset"
+curl -fsSL "$base_url/hugo_${latest}_checksums.txt" -o "$tmpdir/checksums.txt"
+(cd "$tmpdir" && grep " ${asset}\$" checksums.txt | sha256sum -c --quiet -)
+
+tar -xzf "$tmpdir/$asset" -C "$tmpdir" hugo
+mkdir -p "$(dirname "$bin")"
+install -m 755 "$tmpdir/hugo" "$bin"
+
+echo "Updated Hugo: ${current:-none} -> $latest"

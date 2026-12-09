@@ -1,0 +1,2 @@
+[commands]
+"Hugo" = "~/.local/bin/update-hugo"
