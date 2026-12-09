@@ -1,0 +1,9 @@
+# This file is managed by chezmoi. Commands agents must never run.
+
+prefix_rule(
+    pattern=["sops"],
+    decision="forbidden",
+    justification="sops decrypts secrets; agents must not run it.",
+    match=["sops", "sops -d secrets.yaml", "sops edit secrets.yaml"],
+    not_match=["ls sops"],
+)
