@@ -1,8 +1,9 @@
 ---
 name: file-bug
-description: File a GitHub issue{{ if .enable_mozilla }} or Mozilla Bugzilla bug{{ end }}
+description: File a GitHub issue{{ if .enable_mozilla }} or Mozilla Bugzilla bug, or attach a file to an existing bug{{ end }}
 {{ if .enable_mozilla -}}
 allowed-tools:
+  - Bash(./mach file-info:*)
   - Bash(python3 ~/.claude/skills/file-bug/file-bug.py:*)
 {{ end -}}
 ---
@@ -28,13 +29,13 @@ Before filing, collect:
 - Repo (infer from current directory via `gh repo view`, or ask)
 {{ if .enable_mozilla }}
 **Bugzilla bug:**
-- Product and Component (ask the user or infer from context — e.g. repo name, description, or existing bugs)
+- Product and Component. In a Firefox checkout, run `./mach file-info bugzilla-component <file>` on a representative file the change touches; the output is `Product :: Component`. If it returns `UNKNOWN`, pick the closest sensible component. Elsewhere, ask the user or infer from context (repo name, description, existing bugs).
 - Summary (one line)
 - Description (steps to reproduce, expected vs actual, environment details)
 - Type: `defect`, `enhancement`, or `task`:
-  - `defect` — shipping software is not behaving as expected (regression, crash, error)
-  - `enhancement` — new feature or changed behavior
-  - `task` — config change, refactor, tooling, tests, docs; no user-facing behavior change
+  - `defect` - shipping software is not behaving as expected (regression, crash, error)
+  - `enhancement` - new feature or changed behavior
+  - `task` - config change, refactor, tooling, tests, docs; no user-facing behavior change
 - Severity: `S1`-`S4` or `N/A` for enhancements
 - Priority: `P1`-`P5` or `--` if unknown
 {{ end }}
@@ -46,6 +47,18 @@ If any required field is missing, ask before filing.
 - Title: concise, imperative, no trailing punctuation
 - Description: brief and informative -- state the problem, context, and expected behavior. No filler.
 - Do not word wrap the description. Use newlines only for actual paragraph breaks.
+{{- if .enable_mozilla }}
+
+**Bugzilla summaries** - shape the summary to the bug type. The mechanism, file list and any counts belong in the description, not the summary.
+- `defect`: the observable symptom, in the terms someone hitting it would use ("Restored tabs come back with blank titles"). Not the suspected cause or the fix: either can turn out wrong, and the symptom is what people search for.
+- `enhancement`: the capability wanted ("Allow pinned tabs to be restored per window").
+- `task`: the action to take ("Use `declareLazy` in the remaining sessionstore modules").
+- Cut what goes stale or reads as code in prose: a count ("Six modules..."), a helper's namespace prefix (`declareLazy`, not `XPCOMUtils.declareLazy`), glob shorthand (`lazy.*`).
+- Use ordinary words, never a term coined for the occasion. Where there is no established name for the thing, describe it instead.
+- Match a sibling bug's shape when one exists, so the two are findable together; let any trailing clause carry only what distinguishes this one.
+- In the description, wrap code identifiers (function, variable, class, file, pref and flag names) in backticks.
+- For a Firefox test-failure bug, link the test's dashboard: `https://tests.firefox.dev/test.html?test=<path>`.
+{{- end }}
 
 ## File the issue{{ if .enable_mozilla }}/bug{{ end }}
 
@@ -62,19 +75,38 @@ EOF
 )"
 ```
 {{ if .enable_mozilla }}
-**Bugzilla** — open a prefilled form in the browser for the user to review and submit:
+**Bugzilla** - open a prefilled form in the browser for the user to review and submit. Don't print the draft or ask for approval first: the user reviews it in the form, and nothing is filed until they submit it. If the user asked only for a summary and description, print those instead and stop.
+
+Never create the bug yourself, even with a Bugzilla API key at hand: the form is the user's only chance to review the text before it goes public under their name.
+
+Run the helper script in the background:
 ```bash
-python3 ~/.claude/skills/file-bug/file-bug.py \
-  product="..." component="..." \
-  bug_type="..." short_desc="..." comment="..."
+python3 ~/.claude/skills/file-bug/file-bug.py 'product=<P>' 'component=<C>' \
+    'bug_type=<T>' 'short_desc=<summary>' 'comment=<description>'
 ```
-- Write `short_desc` and `comment` as plain text; wrap code identifiers in backticks.
-- Any `enter_bug.cgi` field works: `blocked=<bug>`, `dependson=<bug>`, `see_also=<url>`, etc.
-- This only opens a prefilled form; it never submits the bug itself.
+- Single-quote every `field=value` argument.
+- Write `short_desc` and `comment` as plain text with backticks around code identifiers; the script does the encoding.
+- Any `enter_bug.cgi` field works. Common extras: `status_whiteboard` (copy it from the parent or a sibling bug, teams use it for tags such as a Jira sync marker), `keywords` (e.g. `regression`, `meta`), `cc`, `assigned_to`.
+- Link related bugs by what the fix needs: `dependson=<bug>` when this fix needs the other to land first; `blocked=<bug>` when the other needs this one, or it is a meta bug tracking this one; `regressed_by=<bug>` when the other bug's patch caused this one; `see_also` otherwise, and for external tracker URLs.
+
+The script opens the form and prints a one-line confirmation. **Never paste the URL into your reply**: the percent-encoded description makes it too long to linkify, and it bloats context. Report the summary and component instead.
+
+Tell the user they can edit the form before submitting or ask you for changes; for changes, stop the waiting script and rerun it with the revised draft.
+
+**Attaching a file to an existing bug** - a form can't prefill a file input, so this goes through the REST API:
+```bash
+python3 ~/.claude/skills/file-bug/attach-to-bug.py --bug <N> --file <path> \
+    --summary '<attachment description>' --comment-file <path>
+```
+It reads `api_key` under `[bugzilla.mozilla.org]` in `~/.config/python-bugzilla/bugzillarc` and prints the new attachment's URL. `--comment '<text>'` takes a short comment inline; `--help` lists other options (e.g. `--file-name`).
+
+Run it with `--dry-run` first (prints the payload without posting; fails if no key is configured but never validates the key, so a bad key shows up only as HTTP 401 on the real run). Show the user that output, name the bug, and wait for approval before the real run: the attachment is public and permanent.
 
 {{ end }}
 ## After filing
 
 **GitHub:** Report the URL of the created issue.{{ if .enable_mozilla }}
 
-**Bugzilla:** The user reviews the prefilled form and submits it under their own account. Ask them to share the bug URL or number once filed.{{ end }}
+**Bugzilla:** When the user submits, the script prints `Filed bug <id>: <url>` and exits; report that number. Ask the user for it if the script says it isn't waiting or timed out, or if they say they filed it before the script reported it.
+
+A form opened by a script that has since exited still redirects to its callback, so submitting it ends on a connection error. The bug was filed anyway: its number is the `bug_id=` in the address bar. If the user reports such an error, tell them that.{{ end }}
