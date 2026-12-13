@@ -1,0 +1,2 @@
+[commands]
+"DoorDash CLI" = "~/.local/bin/update-doordash-cli"

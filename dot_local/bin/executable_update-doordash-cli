@@ -1,0 +1,73 @@
+#!/bin/bash
+set -euo pipefail
+
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) platform="linux-amd64" ;;
+  Darwin-arm64) platform="darwin-arm64" ;;
+  *)
+    echo "DoorDash CLI does not support this OS/architecture" >&2
+    exit 1
+    ;;
+esac
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+curl -fsSL "https://api.github.com/repos/doordash-oss/doordash-cli/releases/latest" \
+  -o "$tmpdir/release.json"
+metadata=$(python3 - "$tmpdir/release.json" "$platform" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1]) as stream:
+    release = json.load(stream)
+tag = release["tag_name"]
+if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+    sys.exit(f"Unexpected DoorDash CLI release tag: {tag}")
+name = f"dd-cli-{tag}-{sys.argv[2]}.tar.gz"
+asset = next(asset for asset in release["assets"] if asset["name"] == name)
+digest = asset.get("digest", "")
+if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+    sys.exit(f"Missing SHA256 digest for {name}")
+print(tag, digest.removeprefix("sha256:"))
+PY
+)
+read -r latest checksum <<< "$metadata"
+
+# Keep the bundled runtime beside the binary, isolated from other tools.
+install_root="$HOME/.local/share/doordash-cli"
+bundle="dd-cli-${latest}-${platform}"
+destination="$install_root/$bundle"
+current=$(cat "$install_root/version" 2>/dev/null || true)
+if [ "$current" = "$latest" ] && [ -x "$destination/$bundle" ] && \
+  [ "$HOME/.local/bin/dd-cli" -ef "$destination/$bundle" ]; then
+  echo "DoorDash CLI is already current: $current"
+  exit 0
+fi
+
+curl -fsSL "https://github.com/doordash-oss/doordash-cli/releases/download/${latest}/${bundle}.tar.gz" \
+  -o "$tmpdir/archive.tar.gz"
+if command -v sha256sum >/dev/null; then
+  actual=$(sha256sum "$tmpdir/archive.tar.gz")
+else
+  actual=$(shasum -a 256 "$tmpdir/archive.tar.gz")
+fi
+if [ "${actual%% *}" != "$checksum" ]; then
+  echo "DoorDash CLI checksum mismatch" >&2
+  exit 1
+fi
+
+tar -xzf "$tmpdir/archive.tar.gz" -C "$tmpdir"
+test -f "$tmpdir/$bundle/$bundle"
+chmod +x "$tmpdir/$bundle/$bundle"
+if [ "$platform" = "darwin-arm64" ]; then
+  xattr -dr com.apple.quarantine "$tmpdir/$bundle" 2>/dev/null || true
+fi
+mkdir -p "$install_root" "$HOME/.local/bin"
+rm -rf "$destination"
+mv "$tmpdir/$bundle" "$destination"
+ln -sfn "$destination/$bundle" "$HOME/.local/bin/dd-cli"
+printf '%s\n' "$latest" > "$install_root/version"
+
+echo "Updated DoorDash CLI: ${current:-none} -> $latest"
