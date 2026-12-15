@@ -31,6 +31,14 @@ read -r -d '' managed <<'JSON'
       "WebFetch(domain:firefox-source-docs.mozilla.org)"
       {{- end }}
     ],
+    {{- if .is_unraid_vm }}
+    "ask": [
+      "Bash(ssh *mediaserver.local*)",
+      "Bash(ssh *192.168.88.201*)",
+      "Bash(/usr/bin/ssh *mediaserver.local*)",
+      "Bash(/usr/bin/ssh *192.168.88.201*)"
+    ],
+    {{- end }}
     "deny": [
       "Bash(sops *)"
     ],
@@ -57,4 +65,12 @@ read -r -d '' managed <<'JSON'
 }
 JSON
 
-jq -n --argjson managed "$managed" '(try input catch {}) + $managed'
+jq -n --argjson managed "$managed" '
+  (try input catch {}) as $existing
+  | ($existing + $managed)
+  | if $managed.permissions.ask or $existing.permissions.ask then
+      .permissions.ask = (
+        ($existing.permissions.ask // []) + ($managed.permissions.ask // []) | unique
+      )
+    else . end
+'

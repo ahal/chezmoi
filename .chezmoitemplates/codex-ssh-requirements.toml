@@ -1,0 +1,6 @@
+# Install as /etc/codex/requirements.toml on the Fedora VM.
+# Codex matches command prefixes, so prompt regardless of SSH options or destination spelling.
+[[rules.prefix_rules]]
+pattern = [{ any_of = ["ssh", "/usr/bin/ssh", "/bin/ssh"] }]
+decision = "prompt-user"
+justification = "Require manual approval for SSH, including connections to the Unraid host."
