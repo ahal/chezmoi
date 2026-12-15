@@ -62,9 +62,13 @@ tc-signin () {
             return 1
     esac
 
-    scope_str=$(IFS=$'\n' ; echo "${scopes[*]}")
+    local scope
+    local -a scope_args=()
+    for scope in "${scopes[@]}"; do
+        scope_args+=("--scope=$scope")
+    done
     tc_url="${TASKCLUSTER_ROOT_URL:-https://firefox-ci-tc.services.mozilla.com}"
-    eval "$(TASKCLUSTER_ROOT_URL=$tc_url taskcluster signin --expires=$expiry --scope="$scope_str")"
+    eval "$(TASKCLUSTER_ROOT_URL=$tc_url taskcluster signin --expires=$expiry "${scope_args[@]}")"
 }
 
 tc-signout () {
