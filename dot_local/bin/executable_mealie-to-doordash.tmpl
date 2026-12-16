@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Build a DoorDash grocery cart from unchecked items on a Mealie list."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
+
+MEALIE_URL = {{ get . "mealie_url" | toJson }}
+INTENT = 'Summary: Help the user shop for household groceries\nuser prompt/purpose: "Build a grocery cart from a shopping list."'
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def mealie_get(path, token):
+    request = Request(
+        MEALIE_URL.rstrip("/") + path,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    try:
+        with build_opener(NoRedirect).open(request, timeout=30) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        raise RuntimeError(f"Mealie returned HTTP {exc.code} for {path}") from exc
+
+
+def mealie_token():
+    token = os.environ.get("MEALIE_API_TOKEN", "").strip()
+    if token:
+        return token
+    result = subprocess.run(
+        ["secret-tool", "lookup", "application", "codex-mealie-mcp", "server", MEALIE_URL],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    raise RuntimeError("Unlock the Mealie keyring entry or set MEALIE_API_TOKEN.")
+
+
+def get_shopping_list(selector):
+    token = mealie_token()
+    path = "/api/households/shopping/lists"
+    if selector is None:
+        response = mealie_get(
+            path + "?perPage=1&orderBy=createdAt&orderDirection=desc&orderByNullPosition=last",
+            token,
+        )
+        lists = response if isinstance(response, list) else response["items"]
+        if not lists:
+            raise RuntimeError("No Mealie shopping lists found.")
+        selector = lists[0]["id"]
+
+    try:
+        list_id = str(UUID(selector))
+    except ValueError:
+        response = mealie_get(path + "?perPage=-1", token)
+        lists = response if isinstance(response, list) else response["items"]
+        matches = [entry for entry in lists if entry["name"] == selector]
+        if len(matches) != 1:
+            raise RuntimeError(
+                f"Found {len(matches)} lists named {selector!r}. Supply an exact name or UUID."
+            )
+        list_id = str(matches[0]["id"])
+    return mealie_get(f"{path}/{quote(list_id, safe='')}", token)
+
+
+def grocery_request(item):
+    food = (item.get("food") or {}).get("name", "")
+    unit = (item.get("unit") or {}).get("name", "")
+    note = (item.get("note") or "").strip()
+    quantity = float(item.get("quantity") or 0)
+    # Give the resolver recipe amounts as context. A recipe amount is not a package count.
+    if food:
+        amount = f"{quantity:g}" if quantity else ""
+        name = " ".join(part for part in (amount, unit, food, note) if part)
+    elif note:
+        name = f"{quantity:g} {note}" if quantity else note
+    else:
+        raise RuntimeError("An unchecked Mealie item has neither a food nor a note.")
+    return {"name": name}
+
+
+def doordash(*args):
+    env = {key: value for key, value in os.environ.items() if key != "MEALIE_API_TOKEN"}
+    result = subprocess.run(
+        ["dd-cli", "--json-output", *args, "--intent", INTENT],
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    if result.returncode:
+        raise RuntimeError(f"dd-cli {' '.join(args[:2])} exited with status {result.returncode}.")
+    data = json.loads(result.stdout)
+    if data.get("success") is False:
+        raise RuntimeError(data.get("message") or "DoorDash rejected the request.")
+    return data
+
+
+def search_store_catalog(merchant, items, groceries):
+    nearby = doordash("find-nearby-stores", "--max", "50").get("stores") or []
+    store = next((store for store in nearby if store["name"].casefold() == merchant.casefold()), None)
+    if not store:
+        raise RuntimeError(f"DoorDash did not list {merchant} among the nearby grocery stores.")
+
+    store_id = str(store["store_id"])
+    queries = [
+        ((item.get("food") or {}).get("name") or item.get("note") or "").strip()
+        for item in items
+    ]
+    options = [option for query in dict.fromkeys(queries) for option in ("--query", query)]
+    results = doordash("find-items", "--store-id", store_id, *options).get("results") or {}
+    matches = []
+    unmatched = []
+    for query, grocery in zip(queries, groceries):
+        product = next(
+            (
+                entry
+                for entry in results.get(query) or []
+                if entry.get("purchase_type") == "PURCHASE_TYPE_UNIT"
+            ),
+            None,
+        )
+        if product is None:
+            unmatched.append(grocery["name"])
+            continue
+        matches.append({
+            "id": product["item_id"],
+            "name": product["item_name"],
+            "price": product.get("main_price"),
+            "quantity": 1,
+            "store_id": store_id,
+            "requested": grocery["name"],
+        })
+    message = "Catalog suggestions use one sellable unit per ingredient. Check sizes and quantities."
+    if unmatched:
+        message += "\nNo unit-priced product found for " + ", ".join(unmatched)
+    return {"items": matches, "store_name": store["name"], "message": message}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--list", help="exact Mealie list name or UUID (default: most recently created list)"
+    )
+    parser.add_argument("--store", required=True, type=str.lower, choices=("zehrs", "costco"))
+    parser.add_argument("--preview", action="store_true", help="show matches without writing to a cart")
+    parser.add_argument("--cart-uuid", help="explicitly append to this store's existing cart")
+    args = parser.parse_args()
+
+    shopping_list = get_shopping_list(args.list)
+    items = [item for item in shopping_list["listItems"] if not item.get("checked")]
+    groceries = [grocery_request(item) for item in items]
+    if not groceries:
+        print("No unchecked items on the Mealie list.")
+        return 0
+
+    merchant = {"zehrs": "Zehrs", "costco": "Costco"}[args.store]
+    result = doordash(
+        "build-grocery-list", "--desired-mx-name", merchant, "--items-json", json.dumps(groceries)
+    )
+    if not result.get("items"):
+        result = search_store_catalog(merchant, items, groceries)
+    matches = result.get("items") or []
+    store_name = result.get("store_name") or ""
+    print(f"{shopping_list['name']} → {store_name or merchant}")
+    print("Requested groceries")
+    for grocery in groceries:
+        print(f"  {grocery['name']}")
+    if result.get("message"):
+        print(result["message"])
+    if not matches:
+        raise RuntimeError("DoorDash returned no matches.")
+
+    store_prefix = store_name.casefold().replace("-", " ").split()
+    if not store_prefix or store_prefix[0] != args.store:
+        raise RuntimeError(f"DoorDash returned {store_name or 'an unnamed store'} for {merchant}.")
+
+    store_id = str(matches[0].get("store_id") or "")
+    if not store_id.isdecimal():
+        raise RuntimeError(f"DoorDash did not return a store ID for {store_name}.")
+
+    cart_items = []
+    print("Matched products")
+    for match in matches:
+        if str(match["store_id"]) != store_id:
+            raise RuntimeError("DoorDash returned an item from a different store.")
+        quantity = match["quantity"]
+        unit = (
+            match.get("measurement_unit") if match.get("purchase_type") == "PURCHASE_TYPE_MEASUREMENT" else ""
+        )
+        price = match.get("price")
+        price_text = f" ({price} as reported by DoorDash)" if price is not None else ""
+        requested = f"{match['requested']} → " if "requested" in match else ""
+        amount = f"{quantity} {unit}" if unit else str(quantity)
+        print(f"  {requested}{amount} × {match['name']}{price_text}")
+        cart_items.append({"item_id": match["id"], "item_name": match["name"], "quantity": quantity})
+    if args.preview:
+        return 0
+
+    carts = doordash("cart", "list", "--store-id", store_id)["carts"]
+    existing = next((cart for cart in carts if str(cart["store_id"]) == store_id), None)
+    if args.cart_uuid and (not existing or existing["cart_uuid"] != args.cart_uuid):
+        raise RuntimeError("The requested cart is not the open cart at this store.")
+    if existing and not args.cart_uuid:
+        raise RuntimeError(
+            f"An open cart already exists. To append, pass --cart-uuid {existing['cart_uuid']}."
+        )
+    if input("Add these products and quantities to the DoorDash cart? [y/N] ").strip().lower() not in {
+        "y",
+        "yes",
+    }:
+        return 0
+
+    menu_id = result.get("menu_id")
+    if not menu_id:
+        details = doordash("item-details", "--store-id", store_id, "--item-id", str(matches[0]["id"]))
+        menu_id = details.get("menu_id")
+    if not menu_id:
+        raise RuntimeError("DoorDash did not return a menu ID for this store.")
+    command = ["cart", "add-items", "--store-id", store_id, "--menu-id", str(menu_id)]
+    if args.cart_uuid:
+        command += ["--cart-uuid", args.cart_uuid]
+    try:
+        cart = doordash(*command, "--items-json", json.dumps(cart_items))
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"{exc} Check the DoorDash cart before retrying.") from exc
+    if cart.get("item_errors"):
+        raise RuntimeError(
+            f"DoorDash reported item errors. Check the cart before retrying: {cart['item_errors']}"
+        )
+    print(f"DoorDash cart ready: {cart['cart_uuid']}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (RuntimeError, OSError, ValueError, KeyError, EOFError, subprocess.TimeoutExpired) as exc:
+        sys.exit(str(exc))

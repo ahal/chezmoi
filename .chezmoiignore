@@ -40,3 +40,7 @@ dev/firefox
 {{ if not (get . "immich_url") }}
 .codex/skills/immich
 {{ end }}
+
+{{ if or .enable_mozilla (not (get . "mealie_url")) }}
+.local/bin/mealie-to-doordash
+{{ end }}
