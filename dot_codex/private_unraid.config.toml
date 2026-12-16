@@ -1,0 +1,4 @@
+approvals_reviewer = "user"
+
+[mcp_servers.unraid]
+enabled = true

@@ -10,6 +10,9 @@ import sys
 
 MANAGED = {
     "model_reasoning_effort": '"medium"',
+{{ if .is_unraid_vm -}}
+    "approval_policy": '"on-request"',
+{{ end -}}
     "approvals_reviewer": '"auto_review"',
 }
 
@@ -63,8 +66,11 @@ while out and not out[-1].strip():
 out.extend([
     "",
     "[mcp_servers.unraid]",
+    "enabled = false",
     'url = "http://mediaserver.local:8043/mcp"',
     "http_headers_helper = " + json.dumps(shlex.join(["/usr/bin/python3", "-c", unraid_headers_script])),
+    'http_headers_helper_env_vars = ["DBUS_SESSION_BUS_ADDRESS"]',
+    'default_tools_approval_mode = "writes"',
 ])
 {{ end -}}
 print("\n".join(out))

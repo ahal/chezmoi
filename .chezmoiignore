@@ -12,6 +12,7 @@ README.md
 
 {{ if not .is_unraid_vm }}
 .config/wireplumber
+.codex/unraid.config.toml
 {{ end }}
 
 {{ if not .enable_mozilla }}
